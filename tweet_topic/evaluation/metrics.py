@@ -36,10 +36,13 @@ def compute_metrics(
     exact = float(accuracy_score(y_true, y_pred))
     hamming = float(hamming_loss(y_true, y_pred))
 
-    per_class = {
-        cls_name: round(float(f1), 4)
-        for cls_name, f1 in zip(classes, f1_score(y_true, y_pred, average=None, zero_division=0))
-    }
+    p_per_cls = precision_score(y_true, y_pred, average=None, zero_division=0)
+    r_per_cls = recall_score(y_true, y_pred, average=None, zero_division=0)
+    f1_per_cls = f1_score(y_true, y_pred, average=None, zero_division=0)
+
+    per_class = {cls_name: round(float(f1), 4) for cls_name, f1 in zip(classes, f1_per_cls)}
+    per_class_p = {cls_name: round(float(p), 4) for cls_name, p in zip(classes, p_per_cls)}
+    per_class_r = {cls_name: round(float(r), 4) for cls_name, r in zip(classes, r_per_cls)}
 
     return {
         "micro_f1": round(micro_f1, 4),
@@ -51,4 +54,6 @@ def compute_metrics(
         "exact_match_ratio": round(exact, 4),
         "hamming_loss": round(hamming, 4),
         "per_class_f1": per_class,
+        "per_class_precision": per_class_p,
+        "per_class_recall": per_class_r,
     }

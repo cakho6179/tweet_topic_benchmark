@@ -17,12 +17,16 @@ MultiSampleDropoutHead
 
 from __future__ import annotations
 
-from typing import Callable, Optional, Sequence, Tuple, Union
+import math
+from typing import Callable, List, Optional, Sequence, Tuple, Union
 
 import torch
 import torch.nn as nn
 
+from tweet_topic.data.taxonomy import TOPIC_CLASSES, TOPIC_DESCRIPTIONS
 from tweet_topic.models._backbone import pool_tokens
+
+LABEL_DESCRIPTIONS: List[str] = [TOPIC_DESCRIPTIONS[c] for c in TOPIC_CLASSES]
 
 
 class AttentionPooling(nn.Module):
@@ -140,3 +144,60 @@ class ResidualLabelInteractionHead(nn.Module):
     def forward(self, logits: torch.Tensor) -> torch.Tensor:
         delta = self.fc2(self.drop(self.act(self.fc1(self.norm(logits)))))
         return logits + self.gamma * delta
+
+
+class LabelSpecificAttentionHead(nn.Module):
+    """Per-class semantic cross-attention pooling + multi-sample dropout scoring."""
+
+    def __init__(
+        self,
+        hidden_size: int,
+        num_classes: int = 19,
+        attn_dim: int = 256,
+        num_samples: int = 5,
+        dropout: float = 0.2,
+    ):
+        super().__init__()
+        self.num_classes = int(num_classes)
+        self.label_queries = nn.Parameter(torch.randn(self.num_classes, hidden_size) * 0.02)
+        self.q_proj = nn.Linear(hidden_size, attn_dim)
+        self.k_proj = nn.Linear(hidden_size, attn_dim)
+        self.w_mean = nn.Parameter(torch.tensor(0.3))
+        self.w_label = nn.Parameter(torch.tensor(0.3))
+        self.norm = nn.LayerNorm(hidden_size)
+        n_drops = max(1, int(num_samples))
+        self.dropouts = nn.ModuleList([nn.Dropout(float(dropout)) for _ in range(n_drops)])
+        self.class_weight = nn.Parameter(torch.empty(self.num_classes, hidden_size))
+        nn.init.xavier_uniform_(self.class_weight)
+        self.class_bias = nn.Parameter(torch.zeros(self.num_classes))
+
+    @torch.no_grad()
+    def set_semantic_queries(self, embeddings: torch.Tensor) -> None:
+        normed = nn.functional.normalize(embeddings.detach().float(), dim=-1)
+        self.label_queries.data.copy_(normed.to(dtype=self.label_queries.dtype, device=self.label_queries.device))
+
+    @property
+    def num_samples(self) -> int:
+        return len(self.dropouts)
+
+    def forward(self, hidden: torch.Tensor, attention_mask: Optional[torch.Tensor] = None) -> torch.Tensor:
+        h_cls = hidden[:, 0, :]
+        h_mean = pool_tokens(hidden, attention_mask, "mean")
+        q = self.q_proj(self.label_queries)  # [C, d_a]
+        k = self.k_proj(hidden)  # [B, L, d_a]
+        scores = torch.einsum("cd,bld->bcl", q, k) / math.sqrt(float(q.size(-1)))
+        if attention_mask is not None:
+            mask = (attention_mask.to(scores.device) == 0).unsqueeze(1)
+            scores = scores.masked_fill(mask, torch.finfo(scores.dtype).min)
+        alpha = torch.softmax(scores, dim=-1)
+        h_label = torch.einsum("bcl,bld->bcd", alpha, hidden)  # [B, C, D]
+        fused = self.norm(h_cls.unsqueeze(1) + self.w_mean * h_mean.unsqueeze(1) + self.w_label * h_label)
+
+        def _score(feat: torch.Tensor) -> torch.Tensor:
+            return (feat * self.class_weight.unsqueeze(0)).sum(dim=-1) + self.class_bias
+
+        if self.training:
+            branches = torch.stack([_score(drop(fused)) for drop in self.dropouts], dim=0)
+            return branches if self.num_samples > 1 else branches[0]
+        return _score(fused)
+

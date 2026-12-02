@@ -178,3 +178,228 @@ class TweetTextCleanerV2:
             t = re.sub(r"\s+", " ", t).strip()
             cleaned.append(t)
         return cleaned
+
+
+def _normalize_social_text(text: str, user_token: str, url_token: str) -> str:
+    """Normalizes Twitter placeholders, entities, camelCase hashtags, and punctuation while keeping emojis intact."""
+    t = unicodedata.normalize("NFC", str(text))
+    t = t.replace("\ufe0f", "").replace("\u200d", "")
+    t = t.replace("{{USERNAME}}", user_token)
+    t = re.sub(r"\{@(.*?)@\}", r"@ \1", t)
+    t = t.replace("{{URL}}", url_token)
+    t = re.sub(r"#\w+", lambda m: _split_hashtag(m.group(0)), t)
+    t = t.replace("\u2019", "'").replace("\u2018", "'")
+    t = t.replace("\u201c", '"').replace("\u201d", '"')
+    t = t.replace("\u2014", " - ").replace("\u2013", " - ")
+    t = re.sub(r"([!?.]){2,}", r"\1", t)
+    return re.sub(r"\s+", " ", t).strip()
+
+
+@register_preprocessor("twitter_roberta_cleaner")
+class TwitterRobertaCleaner:
+    """Preprocessor matching CardiffNLP Twitter-RoBERTa conventions (@user, http) with native BPE emojis."""
+
+    def __init__(self, config=None):
+        self.config = config or {}
+
+    def transform(self, texts: List[str]) -> List[str]:
+        return [_normalize_social_text(t, user_token="@user", url_token="http") for t in texts]
+
+
+@register_preprocessor("bertweet_cleaner")
+class BERTweetCleaner:
+    """Preprocessor matching VinAI BERTweet conventions (@USER, HTTPURL) with native BPE emojis."""
+
+    def __init__(self, config=None):
+        self.config = config or {}
+
+    def transform(self, texts: List[str]) -> List[str]:
+        return [_normalize_social_text(t, user_token="@USER", url_token="HTTPURL") for t in texts]
+
+
+_SEGMENT_LEXICON = frozenset({
+    "a", "an", "and", "in", "on", "of", "the", "to", "for", "with", "by", "at", "my", "our", "your",
+    "is", "it", "be", "go", "get", "make", "take", "see", "look", "feel", "keep", "stop", "save",
+    "help", "support", "stand", "fight", "van", "gogh", "black", "lives", "matter", "pic", "day",
+    "climate", "week", "music", "video", "news", "game", "games", "love", "life", "style", "food",
+    "tech", "sport", "sports", "world", "live", "show", "film", "art", "arts", "health", "fitness",
+    "travel", "photo", "fashion", "beauty", "school", "student", "business", "star", "fan", "vote",
+    "new", "best", "top", "cup", "tour", "night", "time", "good", "big", "real", "free", "home",
+    "work", "play", "book", "books", "song", "band", "rock", "pop", "rap", "hip", "hop", "movie",
+    "tv", "watch", "stream", "win", "team", "ball", "goal", "run", "fit", "gym", "eat", "cook",
+    "chef", "coffee", "trip", "beach", "city", "party", "happy", "fun", "meme", "funny", "cute",
+    "cool", "fire", "hot", "super", "mega", "pro", "ultra", "mini", "auto", "bio", "eco", "cyber",
+    "crypto", "data", "code", "app", "web", "net", "online", "digital", "social", "media", "viral",
+    "trend", "challenge", "giveaway", "podcast", "youtube", "tiktok", "insta", "gram", "twitter",
+    "tweet", "blog", "vlog", "daily", "weekly", "today", "tonight", "now", "ever", "all", "one",
+    "two", "peace", "justice", "pride", "women", "men", "kids", "family", "mom", "dad", "baby",
+    "dog", "cat", "pet", "car", "bike", "house", "garden", "craft", "diy", "knit", "draw", "paint",
+    "design", "shop", "sale", "deal", "market", "stock", "money", "covid", "corona", "virus",
+    "vaccine", "mask", "trump", "biden", "brexit", "election", "earth", "green", "space", "nasa",
+    "mars", "science", "ai", "ml", "vr", "xbox", "ps4", "ps5", "nintendo", "switch", "fifa", "nba",
+    "nfl", "mlb", "nhl", "ufc", "wwe", "f1", "premier", "league", "finals", "draft", "trade",
+    "season", "episode", "trailer", "netflix", "disney", "marvel", "anime", "manga", "kpop",
+    "bts", "exo", "army", "stan", "album", "single", "track", "concert", "festival", "awards",
+    "oscars", "grammys", "emmys", "mtv", "snl", "monday", "tuesday", "wednesday", "thursday",
+    "friday", "saturday", "sunday", "weekend", "morning", "summer", "winter", "spring", "fall",
+    "autumn", "christmas", "halloween", "birthday", "wedding", "anniversary", "motivation",
+    "inspiration", "quote", "quotes", "tips", "guide", "review", "recap", "update", "alert",
+    "breaking", "official", "exclusive", "special", "edition", "series", "part", "year",
+    "culture", "history", "nature", "animal", "animals", "girl", "boy", "self", "care", "mental",
+    "mind", "body", "soul", "god", "faith", "gospel", "brand", "hiphop", "popculture", "street",
+    "wear", "streetwear", "sneaker", "sneakers", "makeup", "skin", "hair", "workout", "diet",
+    "recipe", "recipes", "vegan", "dinner", "lunch", "breakfast", "wine", "beer", "hotel", "flight",
+    "road", "mountain", "ocean", "learning", "study", "college", "university", "exam", "teacher",
+    "startup", "finance", "investing", "career", "job", "jobs", "politics", "policy", "climatechange",
+})
+
+_CONJ_FIXES = [
+    (re.compile(r"\b(don|can|won|didn|doesn|isn|aren|wasn|weren|hasn|haven|hadn|couldn|wouldn|shouldn)\s+t\b", re.I), r"\1't"),
+    (re.compile(r"\b(it|that|what|who|he|she|there|here|let|where|when|how)\s+s\b", re.I), r"\1's"),
+    (re.compile(r"\b(we|you|they)\s+re\b", re.I), r"\1're"),
+    (re.compile(r"\b(i)\s+m\b", re.I), r"\1'm"),
+    (re.compile(r"\b(i|you|we|they)\s+(ve|ll|d)\b", re.I), r"\1'\2"),
+    (re.compile(r"\b([A-Za-z]{3,})\s+s\b(?=\s+[A-Za-z0-9]|\s*$|[.,!?;:])"), r"\1's"),
+]
+_EMOJI_STOP = frozenset({"symbol", "sign", "emoji", "selector", "variation", "with", "and", "of", "the", "a"})
+
+
+def _dp_segment_hashtag(token: str) -> str:
+    """Segments long lowercase hashtags using DP over the social/English lexicon."""
+    low = token.lower()
+    if len(low) < 7 or not low.isalpha():
+        return token
+    n = len(low)
+    dp: List[Any] = [None] * (n + 1)
+    dp[0] = (0, [])
+    for i in range(n):
+        if dp[i] is None:
+            continue
+        cost, parts = dp[i]
+        for j in range(i + 2, n + 1):
+            piece = low[i:j]
+            if piece in _SEGMENT_LEXICON:
+                cand = (cost + 1, parts + [piece])
+                if dp[j] is None or cand[0] < dp[j][0]:
+                    dp[j] = cand
+    if dp[n] is not None and len(dp[n][1]) >= 2:
+        return " ".join(dp[n][1])
+    return token
+
+
+def _clean_hashtag_token(tag: str) -> str:
+    body = tag.lstrip("#")
+    if not body:
+        return ""
+    # Split camelCase / PascalCase first
+    camel = _CASE_BOUNDARY.sub(" ", body)
+    parts = [_dp_segment_hashtag(p) if len(p) >= 7 and p.islower() else p for p in camel.split()]
+    return " ".join(parts)
+
+
+def _verbalize_char_universal(ch: str) -> str:
+    if ch in EMOJI_TOPIC_MAP:
+        return EMOJI_TOPIC_MAP[ch]
+    name = unicodedata.name(ch, "").lower().replace("-", " ")
+    words = [w for w in name.split() if w not in _EMOJI_STOP]
+    return (" " + " ".join(words[:3]) + " ") if words else " "
+
+
+@register_preprocessor("tweet_error_fix_cleaner")
+class TweetErrorFixCleaner:
+    """Error-driven cleaner fixing {@Entity@}, contractions, glued/lowercase hashtags, and [UNK] emojis."""
+
+    def __init__(self, config=None):
+        self.config = config or {}
+
+    def transform(self, texts: List[str]) -> List[str]:
+        cleaned = []
+        for text in texts:
+            t = unicodedata.normalize("NFC", str(text))
+            for ch in ("\ufe0f", "\u200d", "\u200b", "\u200c", "\u20e3", "\ufeff"):
+                t = t.replace(ch, "")
+            # 1. Remove {@ ... @} pollution cleanly without injecting synthetic '@ '
+            t = re.sub(r"\{@(.*?)@\}", r" \1 ", t)
+            t = t.replace("{{USERNAME}}", "@user").replace("{{URL}}", "http")
+            t = re.sub(r"@\s*([A-Za-z0-9]+)_([A-Za-z0-9_]+)", lambda m: "@user " + m.group(1) + " " + m.group(2).replace("_", " "), t)
+            # 2. Smart quotes & dashes
+            t = t.replace("\u2019", "'").replace("\u2018", "'")
+            t = t.replace("\u201c", '"').replace("\u201d", '"')
+            t = t.replace("\u2014", " - ").replace("\u2013", " - ")
+            # 3. Restore broken contractions & possessives (don t -> don't, Gorman s -> Gorman's)
+            for pat, rep in _CONJ_FIXES:
+                t = pat.sub(rep, t)
+            # 4. Separate glued hashtags and unpack camelCase / lowercase compound tags
+            t = re.sub(r"(?<=\w)#", " #", t)
+            t = re.sub(r"#\w+", lambda m: _clean_hashtag_token(m.group(0)), t)
+            # 5. Deduplicate repeated symbols/emojis & verbalize universally (0 [UNK])
+            out_chars: List[str] = []
+            prev_sym = None
+            for ch in t:
+                is_sym = unicodedata.category(ch) == "So" or ch in EMOJI_TOPIC_MAP or ("\u2600" <= ch <= "\u27bf") or ("\U0001f300" <= ch <= "\U0001faff")
+                if is_sym:
+                    if ch != prev_sym:
+                        out_chars.append(_verbalize_char_universal(ch))
+                    prev_sym = ch
+                else:
+                    prev_sym = None
+                    out_chars.append(ch)
+            t = "".join(out_chars)
+            t = re.sub(r"([!?.]){2,}", r"\1", t)
+            cleaned.append(re.sub(r"\s+", " ", t).strip())
+        return cleaned
+
+
+@register_preprocessor("twitter_roberta_error_fix_cleaner")
+class TwitterRobertaErrorFixCleaner:
+    """Error-driven cleaner for Twitter-RoBERTa: fixes {@Entity@}, contractions, glued/lowercase hashtags while preserving native emojis."""
+
+    def __init__(self, config=None):
+        self.config = config or {}
+
+    def transform(self, texts: List[str]) -> List[str]:
+        cleaned = []
+        for text in texts:
+            t = unicodedata.normalize("NFC", str(text))
+            for ch in ("\ufe0f", "\u200d", "\u200b", "\u200c", "\u20e3", "\ufeff"):
+                t = t.replace(ch, "")
+            # 1. Remove {@ ... @} pollution cleanly without injecting synthetic '@ '
+            t = re.sub(r"\{@(.*?)@\}", r" \1 ", t)
+            t = t.replace("{{USERNAME}}", "@user").replace("{{URL}}", "http")
+            t = re.sub(
+                r"@\s*([A-Za-z0-9]+)_([A-Za-z0-9_]+)",
+                lambda m: "@user " + m.group(1) + " " + m.group(2).replace("_", " "),
+                t,
+            )
+            # 2. Smart quotes & dashes
+            t = t.replace("\u2019", "'").replace("\u2018", "'")
+            t = t.replace("\u201c", '"').replace("\u201d", '"')
+            t = t.replace("\u2014", " - ").replace("\u2013", " - ")
+            # 3. Restore broken contractions & possessives (don t -> don't, Gorman s -> Gorman's)
+            for pat, rep in _CONJ_FIXES:
+                t = pat.sub(rep, t)
+            # 4. Separate glued hashtags and unpack camelCase / lowercase compound tags
+            t = re.sub(r"(?<=\w)#", " #", t)
+            t = re.sub(r"#\w+", lambda m: _clean_hashtag_token(m.group(0)), t)
+            # 5. Deduplicate consecutive repeated symbols/emojis while preserving native Twitter-RoBERTa BPE emojis
+            out_chars: List[str] = []
+            prev_sym = None
+            for ch in t:
+                is_sym = (
+                    unicodedata.category(ch) == "So"
+                    or ch in EMOJI_TOPIC_MAP
+                    or ("\u2600" <= ch <= "\u27bf")
+                    or ("\U0001f300" <= ch <= "\U0001faff")
+                )
+                if is_sym:
+                    if ch != prev_sym:
+                        out_chars.append(ch)
+                    prev_sym = ch
+                else:
+                    prev_sym = None
+                    out_chars.append(ch)
+            t = "".join(out_chars)
+            t = re.sub(r"([!?.]){2,}", r"\1", t)
+            cleaned.append(re.sub(r"\s+", " ", t).strip())
+        return cleaned
+

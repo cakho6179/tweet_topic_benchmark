@@ -113,3 +113,24 @@ class AsymmetricLoss(nn.Module):
             loss = loss * focal_w
 
         return -loss.mean()
+
+
+@register_loss("zlpr")
+class ZLPRLoss(nn.Module):
+    """Zero-bounded Log-sum-exp & Pairwise Rank-based multi-label loss (Su et al., 2022)."""
+
+    def __init__(self, neg_scale: float = 1.0):
+        super().__init__()
+        self.neg_scale = float(neg_scale)
+
+    def forward(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        logits_f = logits.float()
+        targets_f = targets.float()
+        y_pred = (1.0 - 2.0 * targets_f) * logits_f
+        y_pred_neg = y_pred - targets_f * 1e12
+        y_pred_pos = y_pred - (1.0 - targets_f) * 1e12
+        zeros = torch.zeros_like(logits_f[:, :1])
+        neg_loss = torch.logsumexp(torch.cat([y_pred_neg, zeros], dim=-1), dim=-1)
+        pos_loss = torch.logsumexp(torch.cat([y_pred_pos, zeros], dim=-1), dim=-1)
+        return (self.neg_scale * neg_loss + pos_loss).mean()
+
