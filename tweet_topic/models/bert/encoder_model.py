@@ -14,7 +14,7 @@ import random
 import re
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 import numpy as np
 import torch
 import torch.nn as nn
@@ -22,6 +22,7 @@ from torch.utils.data import DataLoader, Dataset
 from transformers import (
     AutoConfig,
     AutoModel,
+    AutoModelForMaskedLM,
     AutoModelForSequenceClassification,
     AutoTokenizer,
     get_cosine_schedule_with_warmup,
@@ -40,6 +41,8 @@ from tweet_topic.evaluation.thresholding import (
 from tweet_topic.models._backbone import pool_tokens
 from tweet_topic.models.bert.pooling import (
     AttentionPooling,
+    LABEL_DESCRIPTIONS,
+    LabelSpecificAttentionHead,
     LayerWeightedFusion,
     MultiSampleDropoutHead,
     ResidualHybridPooling,
@@ -102,8 +105,8 @@ class _PooledEncoder(nn.Module):
         label_dropout: float = 0.1,
     ):
         super().__init__()
-        if pooling not in {"cls", "mean", "attention", "hybrid"}:
-            raise ValueError(f"Unknown pooling '{pooling}'. Choose cls | mean | attention | hybrid.")
+        if pooling not in {"cls", "mean", "attention", "hybrid", "label_attn"}:
+            raise ValueError(f"Unknown pooling '{pooling}'. Choose cls | mean | attention | hybrid | label_attn.")
         self.backbone = backbone
         self.pooling = pooling
         self.use_last4_layers = bool(use_last4_layers)
@@ -114,7 +117,12 @@ class _PooledEncoder(nn.Module):
             self.pool = ResidualHybridPooling(hidden_size, attn_dim)
         else:
             self.pool = None
-        self.head = MultiSampleDropoutHead(hidden_size, num_classes, num_samples=msd_samples, dropout=msd_p)
+        if pooling == "label_attn":
+            self.head: nn.Module = LabelSpecificAttentionHead(
+                hidden_size, num_classes, attn_dim=attn_dim, num_samples=msd_samples, dropout=msd_p
+            )
+        else:
+            self.head = MultiSampleDropoutHead(hidden_size, num_classes, num_samples=msd_samples, dropout=msd_p)
         self.label_refine: Optional[nn.Module] = (
             ResidualLabelInteractionHead(num_classes, hidden_dim=label_hidden_dim, dropout=label_dropout)
             if label_interaction
@@ -127,13 +135,16 @@ class _PooledEncoder(nn.Module):
             hidden = self.layer_fusion(out.hidden_states)
         else:
             hidden = self.backbone(input_ids=input_ids, attention_mask=attention_mask).last_hidden_state
-        if self.pooling in {"attention", "hybrid"}:
-            pooled, _ = self.pool(hidden, attention_mask)
-        elif self.pooling == "mean":
-            pooled = pool_tokens(hidden, attention_mask, "mean")
+        if self.pooling == "label_attn":
+            logits = self.head(hidden, attention_mask)
         else:
-            pooled = hidden[:, 0, :]
-        logits = self.head(pooled)
+            if self.pooling in {"attention", "hybrid"}:
+                pooled, _ = self.pool(hidden, attention_mask)
+            elif self.pooling == "mean":
+                pooled = pool_tokens(hidden, attention_mask, "mean")
+            else:
+                pooled = hidden[:, 0, :]
+            logits = self.head(pooled)
         if self.label_refine is not None:
             logits = self.label_refine(logits)
         return logits
@@ -169,6 +180,14 @@ class TransformerEncoderClassifier(BaseTopicClassifier):
         self.label_interaction = bool(config.get("label_interaction", False))
         self.label_hidden_dim = int(config.get("label_hidden_dim", 64))
         self.label_dropout = float(config.get("label_dropout", 0.1))
+        self.rdrop_alpha = float(config.get("rdrop_alpha", 0.0))
+        self.ema_decay = float(config.get("ema_decay", 0.0))
+        self.fgm_eps = float(config.get("fgm_eps", 0.0))
+        self.tapt_epochs = int(config.get("tapt_epochs", 0))
+        self.tapt_lr = float(config.get("tapt_lr", 5e-5))
+        self.tapt_batch_size = int(config.get("tapt_batch_size", 32))
+        self.tapt_mlm_prob = float(config.get("tapt_mlm_prob", 0.15))
+        self.label_semantic_init = bool(config.get("label_semantic_init", True))
         # Ablation control: keep the custom pooling/MSD head even for CLS + one branch, so that
         # pooling comparisons share exactly the same classifier head.
         self.force_custom_head = bool(config.get("force_custom_head", False))
@@ -181,6 +200,8 @@ class TransformerEncoderClassifier(BaseTopicClassifier):
 
         self.history: List[Dict[str, Any]] = []
         self.best_epoch: Optional[int] = None
+        self.efficiency_stats: Dict[str, Any] = {}
+        self.last_infer_sec: Optional[float] = None
 
         # Fix seed before initializing randomly-weighted pooling / classification heads
         _set_seed(self.seed)
@@ -234,11 +255,21 @@ class TransformerEncoderClassifier(BaseTopicClassifier):
         out = self.model(input_ids=input_ids, attention_mask=attention_mask)
         return out if torch.is_tensor(out) else out.logits
 
-    def _param_groups(self) -> List[Dict[str, Any]]:
-        """Gives freshly-initialised head parameters their own LR and optionally applies LLRD across encoder layers."""
-        if not self.custom_head and self.llrd >= 1.0:
-            return [{"params": list(self.model.parameters()), "lr": self.lr}]
+    @staticmethod
+    def _bernoulli_rdrop_kl(logits1: torch.Tensor, logits2: torch.Tensor) -> torch.Tensor:
+        """Bidirectional symmetric Bernoulli KL divergence across two stochastic forward passes."""
+        if logits1.dim() == 3:
+            logits1 = logits1.mean(dim=0)
+        if logits2.dim() == 3:
+            logits2 = logits2.mean(dim=0)
+        p1 = torch.sigmoid(logits1.float()).clamp(1e-6, 1.0 - 1e-6)
+        p2 = torch.sigmoid(logits2.float()).clamp(1e-6, 1.0 - 1e-6)
+        kl12 = p1 * torch.log(p1 / p2) + (1.0 - p1) * torch.log((1.0 - p1) / (1.0 - p2))
+        kl21 = p2 * torch.log(p2 / p1) + (1.0 - p2) * torch.log((1.0 - p2) / (1.0 - p1))
+        return (0.5 * (kl12 + kl21)).mean()
 
+    def _head_param_list(self) -> List[torch.nn.Parameter]:
+        """Returns parameters belonging to the classification head/pooling modules."""
         if self.custom_head:
             head_params = list(self.model.head.parameters())
             if self.model.pool is not None:
@@ -247,9 +278,15 @@ class TransformerEncoderClassifier(BaseTopicClassifier):
                 head_params += list(self.model.layer_fusion.parameters())
             if self.model.label_refine is not None:
                 head_params += list(self.model.label_refine.parameters())
-        else:
-            head_params = list(self.model.classifier.parameters()) if hasattr(self.model, "classifier") else []
+            return head_params
+        return list(self.model.classifier.parameters()) if hasattr(self.model, "classifier") else []
 
+    def _param_groups(self) -> List[Dict[str, Any]]:
+        """Gives freshly-initialised head parameters their own LR and optionally applies LLRD across encoder layers."""
+        if not self.custom_head and self.llrd >= 1.0 and abs(self.head_lr - self.lr) < 1e-12:
+            return [{"params": list(self.model.parameters()), "lr": self.lr}]
+
+        head_params = self._head_param_list()
         head_ids = {id(p) for p in head_params}
 
         if self.llrd >= 1.0:
@@ -316,19 +353,116 @@ class TransformerEncoderClassifier(BaseTopicClassifier):
         taus_shrink = calibrate_shrinkage_thresholds(y_true, probs)
         m_shrink = compute_metrics(y_true, (probs >= taus_shrink[None, :]).astype(int))
         val_f1_balanced = round(0.5 * m_shrink["micro_f1"] + 0.5 * m_shrink["macro_f1"], 5)
+        val_f1_05_balanced = round(0.5 * m05["micro_f1"] + 0.5 * m05["macro_f1"], 5)
         return {
             "val_loss": round(val_loss, 5),
             "val_bce_loss": round(val_bce, 5),
             "val_micro_f1_05": m05["micro_f1"],
             "val_macro_f1_05": m05["macro_f1"],
+            "val_f1_05_balanced": val_f1_05_balanced,
+            "val_micro_precision_05": m05["micro_precision"],
+            "val_micro_recall_05": m05["micro_recall"],
+            "val_macro_precision_05": m05["macro_precision"],
+            "val_macro_recall_05": m05["macro_recall"],
             "val_micro_f1_global": m_global["micro_f1"],
             "val_macro_f1_global": m_global["macro_f1"],
+            "val_micro_precision_global": m_global["micro_precision"],
+            "val_micro_recall_global": m_global["micro_recall"],
+            "val_macro_precision_global": m_global["macro_precision"],
+            "val_macro_recall_global": m_global["macro_recall"],
             "val_micro_f1_tuned": mtuned["micro_f1"],
             "val_macro_f1_tuned": mtuned["macro_f1"],
             "val_micro_f1_shrinkage": m_shrink["micro_f1"],
             "val_macro_f1_shrinkage": m_shrink["macro_f1"],
             "val_f1_balanced": val_f1_balanced,
         }
+
+    def _run_tapt(self, train_texts: List[str]) -> Tuple[float, float]:
+        """Runs Task-Adaptive Masked Language Modeling on unlabeled train_texts before fine-tuning."""
+        t0 = time.perf_counter()
+        mlm = AutoModelForMaskedLM.from_pretrained(self.model_name).to(self.device)
+        vocab_size = int(getattr(mlm.config, "vocab_size", len(self.tokenizer)))
+        mask_token_id = int(self.tokenizer.mask_token_id)
+        special_ids = set(self.tokenizer.all_special_ids)
+
+        ds = _TorchTweetDataset(train_texts, None, self.tokenizer, self.max_length)
+        gen = torch.Generator().manual_seed(self.seed)
+        loader = DataLoader(ds, batch_size=self.tapt_batch_size, shuffle=True, generator=gen)
+        opt = torch.optim.AdamW(mlm.parameters(), lr=self.tapt_lr, weight_decay=0.01)
+        total_steps = max(1, len(loader) * self.tapt_epochs)
+        sched = get_cosine_schedule_with_warmup(opt, max(1, int(0.1 * total_steps)), total_steps)
+        scaler = torch.amp.GradScaler("cuda", enabled=(self.device.type == "cuda"))
+
+        logger.info("Running TAPT MLM pretraining for %d epochs on %d unlabeled train tweets...", self.tapt_epochs, len(train_texts))
+        final_loss = 0.0
+        mlm.train()
+        for ep in range(1, self.tapt_epochs + 1):
+            run_loss = 0.0
+            for batch in loader:
+                input_ids = batch["input_ids"].to(self.device)
+                attention_mask = batch["attention_mask"].to(self.device)
+                is_special = torch.zeros_like(input_ids, dtype=torch.bool)
+                for sid in special_ids:
+                    is_special |= (input_ids == sid)
+                if attention_mask is not None:
+                    is_special |= (attention_mask == 0)
+                mask_arr = (torch.rand(input_ids.shape, device=self.device) < self.tapt_mlm_prob) & (~is_special)
+                mlm_labels = input_ids.clone()
+                mlm_labels[~mask_arr] = -100
+                masked_ids = input_ids.clone()
+                if mask_arr.any():
+                    choice = torch.rand(input_ids.shape, device=self.device)
+                    rep_m = mask_arr & (choice < 0.8)
+                    rnd_m = mask_arr & (choice >= 0.8) & (choice < 0.9)
+                    masked_ids[rep_m] = mask_token_id
+                    if rnd_m.any():
+                        masked_ids[rnd_m] = torch.randint(
+                            0, vocab_size, (int(rnd_m.sum().item()),), device=self.device, dtype=input_ids.dtype
+                        )
+
+                opt.zero_grad()
+                with torch.amp.autocast("cuda", enabled=(self.device.type == "cuda")):
+                    out = mlm(input_ids=masked_ids, attention_mask=attention_mask, labels=mlm_labels)
+                    loss = out.loss
+                scaler.scale(loss).backward()
+                scaler.unscale_(opt)
+                torch.nn.utils.clip_grad_norm_(mlm.parameters(), 1.0)
+                scaler.step(opt)
+                scaler.update()
+                sched.step()
+                run_loss += float(loss.item())
+            final_loss = run_loss / max(1, len(loader))
+            if ep in (1, self.tapt_epochs) or ep % 4 == 0:
+                logger.info("TAPT Epoch %d/%d | mlm_loss=%.4f", ep, self.tapt_epochs, final_loss)
+
+        target_backbone = self.model.backbone if self.custom_head else self.model.base_model
+        incompatible = target_backbone.load_state_dict(mlm.base_model.state_dict(), strict=False)
+        unexpected = list(incompatible.unexpected_keys)
+        missing = [k for k in incompatible.missing_keys if not k.startswith("pooler.")]
+        if unexpected or missing:
+            raise RuntimeError(f"TAPT weight load mismatch: missing={missing}, unexpected={unexpected}")
+        del mlm
+        if self.device.type == "cuda":
+            torch.cuda.empty_cache()
+        tapt_sec = round(time.perf_counter() - t0, 3)
+        logger.info("TAPT complete in %.1fs (final mlm_loss=%.4f).", tapt_sec, final_loss)
+        return tapt_sec, round(final_loss, 5)
+
+    def _init_semantic_label_queries(self) -> None:
+        if self.custom_head and self.pooling == "label_attn" and self.label_semantic_init:
+            enc = self.tokenizer(
+                LABEL_DESCRIPTIONS[:NUM_CLASSES],
+                truncation=True,
+                padding=True,
+                max_length=64,
+                return_tensors="pt",
+            ).to(self.device)
+            self.model.backbone.eval()
+            with torch.no_grad():
+                hs = self.model.backbone(input_ids=enc["input_ids"], attention_mask=enc["attention_mask"]).last_hidden_state
+                emb = pool_tokens(hs, enc["attention_mask"], "mean")
+            self.model.head.set_semantic_queries(emb)
+            logger.info("Initialized LSAN label queries from semantic topic descriptions.")
 
     def fit(
         self,
@@ -339,11 +473,18 @@ class TransformerEncoderClassifier(BaseTopicClassifier):
     ) -> TransformerEncoderClassifier:
         self.history = []
         self.best_epoch = None
+        self.efficiency_stats = {}
         if self.epochs <= 0:
             logger.info("Epochs = 0, skipping training (zero-shot/evaluation mode).")
             return self
 
         _set_seed(self.seed)
+        tapt_sec: Optional[float] = None
+        tapt_loss: Optional[float] = None
+        if self.tapt_epochs > 0:
+            tapt_sec, tapt_loss = self._run_tapt(train_texts)
+            _set_seed(self.seed)
+        self._init_semantic_label_queries()
         if hasattr(self.criterion, "set_pos_weight_from_labels"):
             self.criterion.set_pos_weight_from_labels(train_labels)
             logger.info("Computed train pos_weight (max=%.1f).", self.criterion.pos_weight_max)
@@ -391,16 +532,35 @@ class TransformerEncoderClassifier(BaseTopicClassifier):
             scheduler = get_linear_schedule_with_warmup(optimizer, warmup_steps, total_steps)
         scaler = torch.amp.GradScaler("cuda", enabled=(self.device.type == "cuda"))
 
+        head_params_list = self._head_param_list()
+        head_ids = {id(p) for p in head_params_list}
         best_score = float("inf") if minimise else float("-inf")
         best_state: Optional[Dict[str, torch.Tensor]] = None
+        ema_shadow: Optional[Dict[str, torch.Tensor]] = None
+        if self.ema_decay > 0.0:
+            ema_shadow = {
+                k: v.detach().float().clone()
+                for k, v in self.model.state_dict().items()
+                if v.is_floating_point()
+            }
+            logger.info("Enabled Warmup EMA weight averaging (ema_decay=%.4f).", self.ema_decay)
         bad_epochs = 0
         global_step = 0
+
+        if self.device.type == "cuda":
+            torch.cuda.reset_peak_memory_stats(self.device)
+            torch.cuda.synchronize(self.device)
+        train_wall_t0 = time.perf_counter()
 
         logger.info("Starting Transformer Encoder training for %d epochs (seed=%d)...", self.epochs, self.seed)
         for epoch in range(1, self.epochs + 1):
             t0 = time.perf_counter()
             self.model.train()
             running_loss = 0.0
+            running_bce_loss = 0.0
+            b_norm_sum = 0.0
+            h_norm_sum = 0.0
+            finite_grad_steps = 0
             optimizer.zero_grad()
 
             for step, batch in enumerate(train_loader, start=1):
@@ -410,18 +570,80 @@ class TransformerEncoderClassifier(BaseTopicClassifier):
 
                 with torch.amp.autocast("cuda", enabled=(self.device.type == "cuda")):
                     logits = self._logits(input_ids, attention_mask)
-                    loss = reduce_multisample_loss(self.criterion, logits.float(), labels)
+                    if self.rdrop_alpha > 0.0:
+                        logits2 = self._logits(input_ids, attention_mask)
+                        loss1 = reduce_multisample_loss(self.criterion, logits.float(), labels)
+                        loss2 = reduce_multisample_loss(self.criterion, logits2.float(), labels)
+                        loss = 0.5 * (loss1 + loss2) + self.rdrop_alpha * self._bernoulli_rdrop_kl(logits, logits2)
+                    else:
+                        logits2 = None
+                        loss = reduce_multisample_loss(self.criterion, logits.float(), labels)
+
+                with torch.no_grad():
+                    bce_val = reduce_multisample_loss(
+                        nn.functional.binary_cross_entropy_with_logits, logits.detach().float(), labels
+                    )
+                    if logits2 is not None:
+                        bce_val2 = reduce_multisample_loss(
+                            nn.functional.binary_cross_entropy_with_logits, logits2.detach().float(), labels
+                        )
+                        bce_val = 0.5 * (bce_val + bce_val2)
 
                 running_loss += float(loss.item())
+                running_bce_loss += float(bce_val.item())
                 scaler.scale(loss / self.grad_accum).backward()
 
+                if self.fgm_eps > 0.0:
+                    emb_backups: Dict[torch.nn.Parameter, torch.Tensor] = {}
+                    for pname, param in self.model.named_parameters():
+                        if param.requires_grad and "word_embeddings" in pname and param.grad is not None:
+                            g = param.grad.detach().float()
+                            if torch.isfinite(g).all():
+                                g_norm = g.norm()
+                                if g_norm > 1e-12:
+                                    emb_backups[param] = param.data.clone()
+                                    param.data.add_((self.fgm_eps * g / g_norm).to(dtype=param.dtype))
+                    if emb_backups:
+                        try:
+                            with torch.amp.autocast("cuda", enabled=(self.device.type == "cuda")):
+                                logits_adv = self._logits(input_ids, attention_mask)
+                                loss_adv = reduce_multisample_loss(self.criterion, logits_adv.float(), labels)
+                            scaler.scale(loss_adv / self.grad_accum).backward()
+                        finally:
+                            for param, bak in emb_backups.items():
+                                param.data.copy_(bak)
+
                 if step % self.grad_accum == 0 or step == len(train_loader):
+                    scaler.unscale_(optimizer)
+                    sq_b, sq_h = 0.0, 0.0
+                    all_finite = True
+                    for p in self.model.parameters():
+                        if p.grad is None:
+                            continue
+                        g_sq = float(p.grad.detach().float().pow(2).sum().item())
+                        if not np.isfinite(g_sq):
+                            all_finite = False
+                            break
+                        if id(p) in head_ids:
+                            sq_h += g_sq
+                        else:
+                            sq_b += g_sq
+                    if all_finite:
+                        b_norm_sum += float(np.sqrt(sq_b))
+                        h_norm_sum += float(np.sqrt(sq_h))
+                        finite_grad_steps += 1
+
                     if self.grad_clip > 0:
-                        scaler.unscale_(optimizer)
                         torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip)
                     scaler.step(optimizer)
                     scaler.update()
                     global_step += 1
+                    if ema_shadow is not None:
+                        d_ema = min(self.ema_decay, (1.0 + global_step) / (10.0 + global_step))
+                        with torch.no_grad():
+                            for k, v in self.model.state_dict().items():
+                                if k in ema_shadow:
+                                    ema_shadow[k].mul_(d_ema).add_(v.detach().float(), alpha=1.0 - d_ema)
                     if plateau_scheduler is not None:
                         if global_step <= warmup_steps:
                             scale = min(1.0, float(global_step) / float(warmup_steps))
@@ -431,30 +653,50 @@ class TransformerEncoderClassifier(BaseTopicClassifier):
                         scheduler.step()
                     optimizer.zero_grad()
 
+            if self.device.type == "cuda":
+                torch.cuda.synchronize(self.device)
+
             avg_loss = running_loss / max(1, len(train_loader))
+            avg_bce_loss = running_bce_loss / max(1, len(train_loader))
             lr_backbone_epoch = optimizer.param_groups[0]["lr"]
             lr_head_epoch = optimizer.param_groups[-1]["lr"]
             record: Dict[str, Any] = {
                 "epoch": epoch,
                 "train_loss": round(avg_loss, 5),
+                "train_bce_loss": round(avg_bce_loss, 5),
+                "grad_norm_backbone": round(b_norm_sum / max(1, finite_grad_steps), 4) if finite_grad_steps else None,
+                "grad_norm_head": round(h_norm_sum / max(1, finite_grad_steps), 4) if finite_grad_steps else None,
                 "lr_backbone": lr_backbone_epoch,
                 "lr_head": lr_head_epoch,
                 "epoch_time_sec": round(time.perf_counter() - t0, 2),
             }
 
             if val_loader is not None and val_labels is not None:
-                val_stats = self._eval_loader(val_loader, val_labels)
-                record.update(val_stats)
-                score = float(val_stats[self.select_metric])
-                improved = (score < best_score - 1e-5) if minimise else (score > best_score + 1e-5)
-                if improved:
-                    best_score = score
-                    self.best_epoch = epoch
-                    bad_epochs = 0
-                    if self.save_best:
-                        best_state = {k: v.detach().cpu().clone() for k, v in self.model.state_dict().items()}
-                else:
-                    bad_epochs += 1
+                live_state = None
+                if ema_shadow is not None:
+                    live_state = {k: v.detach().clone() for k, v in self.model.state_dict().items()}
+                    self.model.load_state_dict(
+                        {
+                            k: (ema_shadow[k].to(dtype=v.dtype) if k in ema_shadow else v)
+                            for k, v in live_state.items()
+                        }
+                    )
+                try:
+                    val_stats = self._eval_loader(val_loader, val_labels)
+                    record.update(val_stats)
+                    score = float(val_stats[self.select_metric])
+                    improved = (score < best_score - 1e-5) if minimise else (score > best_score + 1e-5)
+                    if improved:
+                        best_score = score
+                        self.best_epoch = epoch
+                        bad_epochs = 0
+                        if self.save_best:
+                            best_state = {k: v.detach().cpu().clone() for k, v in self.model.state_dict().items()}
+                    else:
+                        bad_epochs += 1
+                finally:
+                    if live_state is not None:
+                        self.model.load_state_dict(live_state)
 
                 if plateau_scheduler is not None and global_step >= warmup_steps:
                     prev_head_lr = optimizer.param_groups[-1]["lr"]
@@ -471,15 +713,15 @@ class TransformerEncoderClassifier(BaseTopicClassifier):
                         )
 
                 logger.info(
-                    "Epoch %d/%d | train_loss=%.4f | val_loss=%.4f | val_macro_05=%.4f | val_macro_tuned=%.4f | lr_b=%.2e | lr_h=%.2e (%.1fs)",
+                    "Epoch %d/%d | train_loss=%.4f | val_loss=%.4f | val_macro_05=%.4f | val_macro_tuned=%.4f | P_g=%.4f R_g=%.4f | (%.1fs)",
                     epoch,
                     self.epochs,
                     avg_loss,
                     val_stats["val_loss"],
                     val_stats["val_macro_f1_05"],
                     val_stats["val_macro_f1_tuned"],
-                    lr_backbone_epoch,
-                    lr_head_epoch,
+                    val_stats["val_macro_precision_global"],
+                    val_stats["val_macro_recall_global"],
                     record["epoch_time_sec"],
                 )
             else:
@@ -489,6 +731,29 @@ class TransformerEncoderClassifier(BaseTopicClassifier):
             if self.early_stopping_patience is not None and bad_epochs >= self.early_stopping_patience:
                 logger.info("Early stopping triggered at epoch %d (best epoch=%s).", epoch, self.best_epoch)
                 break
+
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        total_train_sec = round(time.perf_counter() - train_wall_t0, 3)
+        epochs_ran = len(self.history)
+        self.efficiency_stats = {
+            "gpu_name": torch.cuda.get_device_name(self.device) if self.device.type == "cuda" else "CPU",
+            "total_params": sum(p.numel() for p in self.model.parameters()),
+            "trainable_params": sum(p.numel() for p in self.model.parameters() if p.requires_grad),
+            "head_params": sum(p.numel() for p in head_params_list),
+            "total_train_sec": total_train_sec,
+            "epochs_ran": epochs_ran,
+            "avg_epoch_sec": round(total_train_sec / max(1, epochs_ran), 3),
+            "train_samples_per_sec": round((len(train_texts) * epochs_ran) / max(1e-6, total_train_sec), 2),
+            "peak_train_gpu_mem_mb": round(
+                torch.cuda.max_memory_allocated(self.device) / (1024 ** 2), 1
+            )
+            if self.device.type == "cuda"
+            else 0.0,
+        }
+        if tapt_sec is not None:
+            self.efficiency_stats["tapt_sec"] = tapt_sec
+            self.efficiency_stats["tapt_final_loss"] = tapt_loss
 
         if best_state is not None:
             self.model.load_state_dict({k: v.to(self.device) for k, v in best_state.items()})
@@ -502,6 +767,10 @@ class TransformerEncoderClassifier(BaseTopicClassifier):
         loader = DataLoader(ds, batch_size=self.eval_batch_size, shuffle=False)
         all_probs = []
 
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        t0 = time.perf_counter()
+
         with torch.no_grad():
             for batch in loader:
                 input_ids = batch["input_ids"].to(self.device)
@@ -510,6 +779,10 @@ class TransformerEncoderClassifier(BaseTopicClassifier):
                     logits = self._logits(input_ids, attention_mask)
                     probs = torch.sigmoid(logits.float()).cpu().numpy()
                     all_probs.append(probs)
+
+        if self.device.type == "cuda":
+            torch.cuda.synchronize(self.device)
+        self.last_infer_sec = round(time.perf_counter() - t0, 4)
 
         return np.vstack(all_probs)
 

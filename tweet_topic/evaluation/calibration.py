@@ -128,3 +128,33 @@ def calibration_report(
         report["eval_before"] = expected_calibration_error(y_eval, eval_probs)
         report["eval_after"] = expected_calibration_error(y_eval, apply_temperature(eval_logits, temp))
     return report
+
+
+def fit_prior_debias(
+    logits: np.ndarray,
+    y_true: np.ndarray,
+    log_pos_weight: np.ndarray,
+    bounds: tuple = (0.0, 1.2),
+) -> float:
+    """Fits scalar Bayes logit de-biasing factor beta minimizing validation binary NLL."""
+    logits_arr = np.asarray(logits, dtype=np.float64)
+    y_arr = np.asarray(y_true, dtype=np.float64)
+    lpw = np.asarray(log_pos_weight, dtype=np.float64).reshape(1, -1)
+
+    def _obj(beta: float) -> float:
+        p = np.clip(_sigmoid(logits_arr - beta * lpw), _EPS, 1.0 - _EPS)
+        return float(-np.mean(y_arr * np.log(p) + (1.0 - y_arr) * np.log(1.0 - p)))
+
+    res = minimize_scalar(_obj, bounds=bounds, method="bounded")
+    return float(res.x)
+
+
+def apply_prior_debias(
+    logits: np.ndarray,
+    log_pos_weight: np.ndarray,
+    beta: float,
+) -> np.ndarray:
+    """Applies logit shift z - beta * log(pos_weight) and returns de-biased probabilities."""
+    lpw = np.asarray(log_pos_weight, dtype=np.float64).reshape(1, -1)
+    return _sigmoid(np.asarray(logits, dtype=np.float64) - float(beta) * lpw)
+

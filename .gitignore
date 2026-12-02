@@ -4,92 +4,54 @@ __pycache__/
 *$py.class
 *.so
 
-# C extensions & build artifacts
+# Build & packaging artifacts
 build/
-develop-eggs/
 dist/
-downloads/
-eggs/
-.eggs/
-lib/
-lib64/
-parts/
-sdist/
-var/
-wheels/
 *.egg-info/
 tweet_topic.egg-info/
-.installed.cfg
-*.egg
+.eggs/
 
-# Testing & Coverage
+# Testing & caches
 .pytest_cache/
 .coverage
-.coverage.*
 htmlcov/
-.tox/
-.nox/
-.hypothesis/
 .cache/
-
-# Jupyter Notebook
 .ipynb_checkpoints/
 */.ipynb_checkpoints/*
 
-# Virtual Environments
+# Virtual environments
 .env
 .venv/
 env/
 venv/
-ENV/
-env.bak/
-venv.bak/
 
-# IDE & Editor settings
+# IDE & OS files
 .idea/
 .vscode/
 *.swp
 *.swo
 *~
+~$*.pptx
 .DS_Store
 Thumbs.db
 desktop.ini
 
-# Large Model Weights, Checkpoints & Embeddings
+# Large model weights & checkpoints
 *.pt
 *.pth
 *.bin
 *.safetensors
 *.onnx
 *.h5
-*.tflite
 *.ckpt
 *.joblib
 *.pkl
 
-# Local agent rules & personal notes
+# Local-only runtime & archive folders (redundant experiments archived in temp/)
 AGENTS.md
-/learning/
-
-# Generated / local-only runtime folders
 /data/
-/kaggle/
-/kaggle_jobs.json
-/kernel_runners/
-/notebooks/
 /outputs/
 /temp/
 /tmp/
 /scratch/
 *.log
-
-# Legacy experiment configs (keep only active ml/, v4/, v5_15ep/ tracked)
-/configs/0*.yaml
-/configs/bert/
-/configs/d1_liquid/
-/configs/qwen_llm/
-/configs/v2/
-/configs/v3/
-/configs/v3_head/
-/configs/v3_seeds/
-/configs/ml/classifier_chains.yaml

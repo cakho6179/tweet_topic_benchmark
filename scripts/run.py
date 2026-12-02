@@ -126,7 +126,13 @@ def main():
 
     # ---- probabilities: one pass per split --------------------------------------------------------------
     val_probs_raw = model.predict_proba(val_texts)
-    test_probs_raw = {name: model.predict_proba(texts) for name, (texts, _, _) in test_splits_data.items()}
+    split_infer_sec: Dict[str, float] = {}
+    test_probs_raw: Dict[str, np.ndarray] = {}
+    for name, (texts, _, _) in test_splits_data.items():
+        test_probs_raw[name] = model.predict_proba(texts)
+        t_inf = getattr(model, "last_infer_sec", None)
+        if t_inf is not None:
+            split_infer_sec[name] = float(t_inf)
 
     # ---- optional temperature scaling (fit on validation only) -------------------------------------------
     # Monotone per class => per-class-threshold F1 is unchanged; it improves probability quality (ECE) and
@@ -222,6 +228,24 @@ def main():
         )
 
     history = getattr(model, "history", None) or []
+    eff: Dict[str, Any] = dict(getattr(model, "efficiency_stats", {}) or {})
+    if split_infer_sec:
+        eff["split_infer_sec"] = {k: round(v, 4) for k, v in split_infer_sec.items()}
+        target_split = "test_2021" if "test_2021" in split_infer_sec else next(iter(split_infer_sec))
+        t_inf = split_infer_sec[target_split]
+        n_inf = len(test_splits_data[target_split][0])
+        eff["infer_split"] = target_split
+        eff["test_2021_infer_sec"] = round(t_inf, 4) if "test_2021" in split_infer_sec else round(t_inf, 4)
+        eff["infer_ms_per_tweet"] = round((t_inf * 1000.0) / max(1, n_inf), 4)
+        eff["infer_tweets_per_sec"] = round(n_inf / max(1e-6, t_inf), 2)
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            eff["peak_gpu_mem_mb"] = round(torch.cuda.max_memory_allocated() / (1024 ** 2), 1)
+    except Exception:
+        pass
+
     summary: Dict[str, Any] = {
         "experiment_name": exp_name,
         "config": cfg,
@@ -231,6 +255,8 @@ def main():
         "thresholds": np.atleast_1d(thresholds).round(4).tolist(),
         "threshold_comparison": threshold_comparison,
     }
+    if eff:
+        summary["efficiency"] = eff
     if history:
         summary["training_history"] = history
 
@@ -261,27 +287,6 @@ def main():
             for s_name, (_, y_test, _) in test_splits_data.items()
         }
 
-    # ---- optional: LLM auditor on the most ambiguous tweets ----------------------------------------------
-    audit_cfg = cfg.get("audit")
-    if audit_cfg:
-        from tweet_topic.models.llm.auditor import audit_ambiguous, summarise_audit
-
-        model.release() if hasattr(model, "release") else None  # free GPU memory for the auditor LLM
-        llm = ModelFactory.create(audit_cfg["llm"])
-        summary["audit"] = {}
-        for s_name, (test_texts, y_test, _) in test_splits_data.items():
-            result = audit_ambiguous(
-                test_texts,
-                test_probs[s_name],
-                thresholds,
-                llm,
-                coverage=audit_cfg.get("coverage", 0.8),
-                mode=audit_cfg.get("mode", "margin"),
-                policy=audit_cfg.get("policy", "replace"),
-            )
-            summary["audit"][s_name] = summarise_audit(y_test, result)
-            logger.info("Audit [%s] -> %s", s_name, summary["audit"][s_name])
-
     # ---- persist ---------------------------------------------------------------------------------------
     with open(out_dir / "metrics_summary.json", "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
@@ -299,9 +304,23 @@ def main():
     print("\n" + "=" * 65)
     print(f"BENCHMARK COMPLETE: {exp_name}")
     print("=" * 65)
-    print(f"Val Micro-F1: {val_metrics['micro_f1']:.4f} | Val Macro-F1: {val_metrics['macro_f1']:.4f} | Val Exact: {val_metrics['exact_match_ratio']:.4f}")
+    print(
+        f"Val Micro-F1: {val_metrics['micro_f1']:.4f} (P={val_metrics['micro_precision']:.4f}, R={val_metrics['micro_recall']:.4f}) | "
+        f"Macro-F1: {val_metrics['macro_f1']:.4f} (P={val_metrics['macro_precision']:.4f}, R={val_metrics['macro_recall']:.4f}) | "
+        f"Exact: {val_metrics['exact_match_ratio']:.4f}"
+    )
     for s_name, m in test_results.items():
-        print(f"[{s_name.upper()}] Micro-F1: {m['micro_f1']:.4f} | Macro-F1: {m['macro_f1']:.4f} | Exact Match: {m['exact_match_ratio']:.4f}")
+        print(
+            f"[{s_name.upper()}] Micro-F1: {m['micro_f1']:.4f} (P={m['micro_precision']:.4f}, R={m['micro_recall']:.4f}) | "
+            f"Macro-F1: {m['macro_f1']:.4f} (P={m['macro_precision']:.4f}, R={m['macro_recall']:.4f}) | "
+            f"Exact Match: {m['exact_match_ratio']:.4f}"
+        )
+    if eff:
+        print(
+            f"[SPEED] Train={eff.get('total_train_sec')}s ({eff.get('avg_epoch_sec')}s/ep, {eff.get('train_samples_per_sec')} samp/s) | "
+            f"Infer={eff.get('infer_ms_per_tweet')} ms/tweet ({eff.get('infer_tweets_per_sec')} tw/s) | "
+            f"Peak VRAM={eff.get('peak_gpu_mem_mb')} MB"
+        )
     print("=" * 65 + "\n")
 
 

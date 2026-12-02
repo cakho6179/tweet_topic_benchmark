@@ -16,18 +16,9 @@ _MODEL_REGISTRY: Dict[str, Type[BaseTopicClassifier]] = {}
 _LOSS_REGISTRY: Dict[str, Any] = {}
 _PREPROCESSOR_REGISTRY: Dict[str, Any] = {}
 
-# Lazy-load mapping for standard built-in models
+# Lazy-load mapping for built-in BERT encoder
 _MODEL_MODULE_MAP = {
-    "ml_linear_ovr": "tweet_topic.models.ml.linear_model",
-    "ml_classifier_chains": "tweet_topic.models.ml.chains_model",
-    "ml_lightgbm": "tweet_topic.models.ml.gbm_model",
     "bert_encoder": "tweet_topic.models.bert.encoder_model",
-    "decision_d1_local": "tweet_topic.models.decision.local_d1",
-    "decision_d1_system_one": "tweet_topic.models.decision.local_d1",
-    "decision_d1_probe": "tweet_topic.models.decision.d1_probe",
-    "decision_d1_api": "tweet_topic.models.decision.api_d1",
-    "llm_qwen3_5_4b": "tweet_topic.models.llm.qwen_engine",
-    "llm_qwen_qlora_cls": "tweet_topic.models.llm.qlora_classifier",
 }
 
 _LOSS_MODULE_MAP = {

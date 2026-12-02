@@ -1,0 +1,7 @@
+stage,gap,description,best_epoch,val_macro_f1,test2020_macro_f1,test2021_macro_f1,test2021_micro_f1,test2021_exact_match,test2021_macro_precision,test2021_macro_recall,test2021_ece,infer_ms_per_tweet
+S0,—,Baseline (BERT-base + BCE @0.5),5,55.97,55.36,46.72,69.5,47.59,74.92,39.54,0.0,2.0583
+S1,G1,TweetErrorFixCleaner (G1),6,59.38,59.81,53.5,70.93,47.83,71.86,46.14,0.0,2.0111
+S2,G2,Direct [CLS] head + DiffLR 2e-5/5e-4 (G2),10,64.01,66.0,55.67,71.32,46.58,62.69,51.61,0.0,1.8806
+S3,G3,Soft Weighted BCE + LLRD + Hybrid Pooling + MSD (G3),5,64.47,65.73,56.83,71.42,46.1,60.61,56.08,0.0,2.0057
+S4a (EMA raw),G4,Warmup EMA 0.995 @0.5 (pre-debias),3,65.2,65.09,61.66,72.74,47.83,63.26,61.68,0.0,1.8267
+S4 (Final),G4,Warmup EMA 0.995 + ValNLL Logit De-bias (beta*=0.657),3,64.0,64.82,60.98,73.46,50.09,70.48,55.49,0.0116,1.8267
