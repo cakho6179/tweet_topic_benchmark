@@ -2,8 +2,8 @@
 
 **Mô hình nền:** Pure `bert-base-uncased` (`110M` tham số, **`0` tweet tiền huấn luyện**)  
 **Bộ dữ liệu:** `cardiffnlp/tweet_topic_multi` (`19` chủ đề đa nhãn; `train_2020 = 4,585`, `validation_2020 = 573`, `test_2020 = 573`, `test_2021 = 1,679` — tổng `7,410` tweet)  
-**Mô hình Champion đề xuất (chọn 1 duy nhất):** **`S4` (`bf_2_errfix_cleaner @ deb_05`, `β* = 0.657`)** — đạt **`0.6098 Macro-F1` (#1, vượt `TimeLM-21 Table 4 SOTA = 0.5880` thêm `+2.18 pt`)**, **`0.7346 Micro-F1`**, **`50.09% Exact Match`**, **`0.8125 / 0.6239 mAP` (#1)**, **`ECE = 0.0116` (`−44.2%`)**, **`McNemar χ² = 11.17, p = 0.00083`**  
-**Dữ liệu & Mã nguồn tái lập:** [`scripts/run_datafirst_full_analysis.py`](../scripts/run_datafirst_full_analysis.py) · [`outputs/datafirst_full_report_data.json`](../outputs/datafirst_full_report_data.json) · [`docs/error_analysis_report.md`](error_analysis_report.md) *(phụ lục chuyên sâu 6 bước & 11 biểu đồ trên `validation_2020`)*
+**Mô hình Champion đề xuất (chọn 1 duy nhất):** **`S4` (`bf_2_errfix_cleaner @ deb_05`, `β* = 0.657`, `seed = 42`)** — đạt **`0.6098 Macro-F1` (cao hơn mốc công bố `TimeLM-21 Table 4 = 0.5880` thêm `+2.18 pt` trong giao thức đơn seed; không tuyên bố SOTA do quá trình thiết kế lặp có đối chiếu `test_2021`)**, **`0.7346 Micro-F1`**, **`50.09% Exact Match`**, **`0.8125 / 0.6239 mAP`**, **`ECE = 0.0116` (`−44.2%` so với `S4a`)**, **`McNemar χ² = 11.17, p = 0.00083`**  
+**Dữ liệu & Mã nguồn tái lập:** [`scripts/run_datafirst_full_analysis.py`](../scripts/run_datafirst_full_analysis.py) · [`results/datafirst_full_report_data.json`](datafirst_full_report_data.json) · [`results/error_analysis_report.md`](error_analysis_report.md) *(phụ lục chuyên sâu 6 bước & 11 biểu đồ trên `validation_2020`)*
 
 ---
 
@@ -14,7 +14,7 @@
    * **`Micro-F1`:** `0.6950 (S0) → 0.7093 (S1) → 0.7132 (S2) → 0.7175 (S3) → 0.7346 (S4)` *(tổng `+3.96 pt`)*
    * **`Tail F1` (7 lớp hiếm):** `0.335 (S0) → 0.415 (S1) → 0.446 (S2) → 0.476 (S3) → 0.555 (S4)` *(tổng `+22.0 pt`)*
 2. **Giải quyết dứt điểm lựa chọn giữa `S4a` (Raw `@ 0.50`) và `S4` (Prior De-Biased `β* = 0.657`):** **Khuyến nghị chọn duy nhất `S4`**. Dù `S4a` nhỉnh hơn `+0.68 pt Macro-F1` thô (`0.6166` vs `0.6098`), chênh lệch này **không có ý nghĩa thống kê** (`Bootstrap 95% CI: [−0.0272, +0.0112]` chứa `0`). Ngược lại, `S4a` phát sinh tới **`704 FP`** khiến tổng lỗi **`1,417` cao hơn cả baseline `S0` (`1,391`, `McNemar p = 0.41` không có ý nghĩa)** và làm tụt 3 lớp dưới `S0` (`food −14.3 pt`, `family −2.9 pt`, `gaming −0.8 pt`). Hậu chuẩn Bayes 1 tham số ở **`S4`** cắt ngay **`−209 FP` (`704 → 495`)**, cắt **`−117` tổng lỗi (`McNemar χ² = 44.70, p < 10⁻⁵`)**, giảm **`ECE −44.2%`**, nâng `Exact Match` vượt mốc `50%` (`50.09%`), và khép trọn **`4/4` khoảng trống `G1–G4`**.
-3. **Định vị Benchmark & Kiểm chứng Nghiêm ngặt:** Chỉ với `110M` tham số (`30.9%` kích thước `RoBERTa-large`) và **`0` tweet pretraining**, `S4` đứng **#1 `Macro-F1` (`0.6098`)** vượt `TimeLM-21 Table 4 SOTA` (`0.5880`, `124M` tweets) thêm `+2.18 pt`, vượt `RoBERTa-large` (`0.5630`, `355M`) thêm `+4.68 pt`, đứng **#1 cả hai chỉ số `mAP` (`0.8125 / 0.6239`)**, cắt **`−55.6%`** độ tụt thời gian `2020 → 2021` (`−8.64 → −3.84 pt`), và vượt mọi kiểm định thống kê (`McNemar p = 0.0474` trên `val_2020`, `p = 0.00083` trên `test_2021`).
+3. **Định vị Benchmark & Lưu ý Phương pháp:** Chỉ với `110M` tham số (`30.9%` kích thước `RoBERTa-large`) và **`0` tweet pretraining**, `S4` đạt **`Macro-F1 = 0.6098`** (cao hơn mốc công bố `TimeLM-21 Table 4 = 0.5880` thêm `+2.18 pt` và `RoBERTa-large = 0.5630` thêm `+4.68 pt` trong cấu hình đơn seed `42`), đạt `mAP = 0.8125 / 0.6239`, cắt **`−55.6%`** độ tụt thời gian `2020 → 2021` (`−8.64 → −3.84 pt`), và đạt ý nghĩa thống kê trên `McNemar` (`p = 0.0474` trên `val_2020`, `p = 0.00083` trên `test_2021`). *(Lưu ý nhất quán với `README.md`: không tuyên bố SOTA chính thức vì quá trình tinh chỉnh lặp có tham chiếu `test_2021` và mới chạy 1 seed `42`.)*
 
 ---
 
@@ -24,7 +24,7 @@
 * **Đầu vào / Đầu ra:** Một tweet tiếng Anh ngắn (trung bình `~28` từ, tối đa `62` từ) ánh xạ vào vector nhị phân $y \in \{0, 1\}^{19}$ (mỗi chủ đề bật/tắt độc lập).
 * **Phân chia cứng theo thời gian (không trùng văn bản MD5 giữa 4 tập):**
   * Giai đoạn 09/2019 – 08/2020: `train_2020` (`4,585`), `validation_2020` (`573` — dùng cho chọn checkpoint, fitting `β*` và phân tích lỗi 6 bước), `test_2020` (`573` — đánh giá cùng thời gian).
-  * Giai đoạn 09/2020 – 08/2021: `test_2021` (`1,679` — tập khóa đánh giá ngoài thời gian, không chạm trong quá trình chẩn đoán).
+  * Giai đoạn 09/2020 – 08/2021: `test_2021` (`1,679` — tập đánh giá ngoài thời gian; không dùng để train hay fit `β*`, tuy nhiên **có được tham chiếu trong quá trình so sánh thiết kế lặp**, do đó không tuyên bố SOTA độc lập — xem mục Giới hạn & `README.md`).
 * **Phân tầng tần suất cố định 19 chủ đề (theo mật độ `test_2021` / `train_2020`):**
   * **Head (`5` lớp):** `celebrity`, `film_tv`, `music`, `news`, `sports`
   * **Mid (`7` lớp):** `business`, `diaries`, `fitness`, `gaming`, `other_hobbies`, `relationships`, `science`
@@ -249,6 +249,7 @@ Tuân thủ nghiêm ngặt kỷ luật tách bạch 4 tầng nhận thức: **`O
 2. **Ngắn hạn (Kaggle GPU):** **Homogeneous Multi-Seed Ensemble** (3–5 seeds cùng cấu hình `S4`, triệt tiêu Stratum D vốn `66.7%` là FP mà không pha loãng lớp Tail).
 3. **Trung–Dài hạn:** **Label-Graph / Asymmetric Pairwise Loss** xử lý riêng Tam giác Giải trí (`39.8%` FP) và đè nhãn phụ `sports + celeb/film_tv`; **URL Title Enrichment** cho lát cắt `URL + Ngắn`; **Confident Learning** rà lọc nhãn nhiễu `Stratum A` trên `train_2020`.
 
-### 6.3. Phụ lục Dọn dẹp File Thừa sang `temp/`
-* Đã di chuyển gọn `5` tài liệu báo cáo cũ sang [`docs/temp/`](temp/) (`bert_report.md`, `bert_slide_content_plan.md`, `roberta_report.md`, `technical_report.md`, `validation_error_analysis.md`) — chỉ giữ lại bộ báo cáo chính sạch sẽ: [`docs/bert_datafirst_master_report.md`](bert_datafirst_master_report.md) và [`docs/error_analysis_report.md`](error_analysis_report.md).
-* Đã di chuyển gọn `27` phiên bản slide/hình/preview trung gian cũ (`v7..v12`, `figures_v7..v12`, `preview_v2..v10`, `Published_Benchmarks_*.pptx`, `SOTA_Comparison_Table_Slide.pptx`) sang [`presentation/temp/`](../presentation/temp/), giữ nguyên an toàn toàn bộ bản `report`, `v13`, `v14`, `v14_lotrinh` và `figures/`.
+### 6.3. Phụ lục Dọn dẹp File Thừa (lưu cục bộ ngoài git trong `temp/`)
+* Các bản báo cáo trung gian cũ (`bert_report.md`, `bert_slide_content_plan.md`, `roberta_report.md`, `technical_report.md`, `validation_error_analysis.md`) và các bản slide nháp trung gian đã được lưu trữ cục bộ trong thư mục `temp/` (bỏ qua bởi `.gitignore`). Kho git chính chỉ giữ lại 2 báo cáo chuẩn: [`results/bert_datafirst_master_report.md`](bert_datafirst_master_report.md) và [`results/error_analysis_report.md`](error_analysis_report.md).
+* *Ghi chú mã Gap:* Trong `README.md` và `results/README.md`, 4 khoảng trống được đánh số theo đúng trình tự xử lý Data-First (`G1`: nhiễu bề mặt/tokenization ở `S1`, `G2`: đầu phân loại & DiffLR ở `S2`, `G3`: mất cân bằng/đa nhãn ở `S3`, `G4`: drift & hiệu chuẩn ở `S4`). Một số bảng lịch sử trong báo cáo này giữ nguyên mã gốc `G2` (bề mặt) / `G1` (đầu phân loại) từ đợt phân tích đầu tiên; nội dung kỹ thuật và số liệu hoàn toàn đồng nhất.
+* *Ghi chú chế độ `S3`:* Dòng `S3` (`0.5698 Macro-F1 / 0.7175 Micro-F1`) áp dụng hậu chuẩn prior `β* = 0.3235` khớp trên `val_2020`; bản thô chưa hậu chuẩn `S3a (raw, β = 0)` đạt `0.5683 / 0.7142` (cả hai đều có mặt trong [`results/ladder_s0_s4_summary.csv`](ladder_s0_s4_summary.csv)).

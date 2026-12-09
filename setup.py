@@ -4,7 +4,7 @@ setup(
     name="tweet_topic",
     version="1.0.0",
     description="Modular and Extensible Multi-Label Topic Classification Benchmark",
-    author="CardiffNLP Tweet Topic Research",
+    author="Nguyen Van Son",
     packages=find_packages(),
     python_requires=">=3.9",
     install_requires=[

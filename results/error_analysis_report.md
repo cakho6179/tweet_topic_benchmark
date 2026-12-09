@@ -2,8 +2,8 @@
 
 **Mô hình trọng tâm:** Pure `bert-base-uncased` (110M tham số, `0` tweet pretraining) — chuỗi cải tiến lũy tiến `S0 → S1 → S2 → S3 → S4 (Champion F2: bf_2_errfix_cleaner)` trên bộ dữ liệu `cardiffnlp/tweet_topic_multi` (19 chủ đề đa nhãn).  
 **Tập chẩn đoán chính (Zero Test Leakage):** `validation_2020` (`N = 573` tweets, `10,887` quyết định nhị phân, `992` nhãn dương thật).  
-**Tập khóa kiểm chứng chuyển giao (chỉ mở ở Bước 5–6):** `test_2021` (`N = 1,679` tweets ngoài thời gian, `31,901` quyết định nhị phân).  
-**Dữ liệu & Mã nguồn tái lập 100%:** [`scripts/run_val_error_analysis_6stage.py`](../scripts/run_val_error_analysis_6stage.py) · [`outputs/val_6stage_error_analysis.json`](../outputs/val_6stage_error_analysis.json) · 13 bảng CSV tại [`outputs/error_analysis/`](../outputs/error_analysis/) · 11 biểu đồ đơn tiêu điểm 300 DPI tại [`docs/figures/error_analysis/`](figures/error_analysis/).
+**Tập khóa kiểm chứng chuyển giao (chỉ mở ở Bước 5–6; không dùng train hay fit `β*`, nhưng có tham chiếu ở cấp thiết kế lặp — xem `README.md`):** `test_2021` (`N = 1,679` tweets ngoài thời gian, `31,901` quyết định nhị phân).  
+**Biểu đồ & Dữ liệu liên quan:** 11 biểu đồ đơn tiêu điểm 300 DPI tại [`results/figures/error_analysis/`](figures/error_analysis/) · JSON tổng hợp chuỗi Data-First tại [`results/datafirst_full_report_data.json`](datafirst_full_report_data.json) *(các script phụ & CSV chi tiết trung gian được lưu trữ cục bộ trong `temp/`, không track trên git)*.
 
 ---
 
@@ -258,10 +258,9 @@ Dựa trên phân tích phần lỗi còn lại của Champion `F2` (`476` lỗi
 
 ## Phụ lục: Các Tạo tác Tái lập (Reproducibility Artifacts)
 
-* **Script tính toán 6 bước:** [`scripts/run_val_error_analysis_6stage.py`](../scripts/run_val_error_analysis_6stage.py)
-* **Script vẽ 11 biểu đồ đơn tiêu điểm 300 DPI:** [`scripts/generate_error_analysis_figures.py`](../scripts/generate_error_analysis_figures.py)
-* **JSON tổng hợp:** [`outputs/val_6stage_error_analysis.json`](../outputs/val_6stage_error_analysis.json)
-* **13 Bảng CSV chi tiết tại [`outputs/error_analysis/`](../outputs/error_analysis/):**
+* **11 biểu đồ đơn tiêu điểm 300 DPI (trong git):** [`results/figures/error_analysis/`](figures/error_analysis/)
+* **JSON tổng hợp chuỗi `S0–S4` (trong git):** [`results/datafirst_full_report_data.json`](datafirst_full_report_data.json)
+* **Script & tạo tác trung gian (lưu cục bộ ngoài git trong `temp/`):** `run_val_error_analysis_6stage.py`, `generate_error_analysis_figures.py`, `val_6stage_error_analysis.json`, và 13 bảng CSV chi tiết:
   * `stage1_diagnostics_val.csv`, `stage1_sample_error_modes_val.csv`, `stage1_sample_error_modes_t21.csv`, `stage1_class_calibration_val.csv`
   * `stage2_consensus_strata_val.csv`, `stage2_taxonomy_val.csv`, `stage2_consensus_cases_val.csv`
   * `stage3_slices_val.csv`
