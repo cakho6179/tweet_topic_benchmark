@@ -40,7 +40,32 @@ All values below are verified directly against [`results/datafirst_full_report_d
 | Twitter-RoBERTa-19-90M | CardiffNLP HF | 125M · 90M tweets | **73.67** | 56.56 | **51.34%** |
 | S0 BERT-base (Baseline, seed 42) | This repo | 110M · 0 tweets | 69.50 | 46.72 | 47.59% |
 
-> **Honest Limitations:** Each configuration is run with a single seed (`42`), and iterative design decisions referenced `test_2021` (so we **do not claim state-of-the-art**). `Twitter-RoBERTa-19-90M` remains slightly higher on Micro-F1 (`+0.21`) and Exact Match (`+1.25%`), and multi-label tweets (`≥ 2` labels) remain challenging. A 6-model consensus audit on `validation_2020` also estimates `44.1%` (`210/476`) of residual errors reflect extreme `6/6` consensus against noisy/incomplete crowdsourced labels.
+> **Honest Limitations:** Intermediate stages `S1–S3` remain single-seed (`42`), while the baseline (`S0`) and final model (`S4`) are verified across **5 matched seeds (`[42, 101, 202, 303, 404]`)** below. Because iterative design decisions referenced `test_2021`, we **do not claim state-of-the-art**. `Twitter-RoBERTa-19-90M` remains slightly higher on Micro-F1 (`+0.21` vs seed 42) and Exact Match (`+1.25%`), and multi-label tweets (`≥ 2` labels) remain challenging. A 6-model consensus audit on `validation_2020` also estimates `44.1%` (`210/476`) of residual errors reflect extreme `6/6` consensus against noisy/incomplete crowdsourced labels.
+
+### 3. Five-Seed Verification & Homogeneous Ensemble (`[42, 101, 202, 303, 404]`)
+
+Re-running `S0` and `S4` from commit `096319e` on Kaggle Tesla T4 GPUs reproduces seed `42` identically (`46.72` / `60.98`, `0.00` discrepancy) and reveals that seed `42` is the highest single draw (`57.52–60.98`). Across all 5 matched seeds on `test_2021` (`@0.5`), the `S0 → S4` gain remains large and statistically significant (paired two-sided `t`-test; full breakdown in [`results/multiseed/README.md`](./results/multiseed/README.md)):
+
+| Model | Macro-F1 | Micro-F1 | Tail-7 F1 | Exact Match | Micro ECE | Total Errors |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **S0 (Baseline, raw)** | 49.46 ± 2.12 | 70.33 ± 0.62 | 34.42 ± 3.32 | 47.17 ± 0.74% | 0.0087 ± 0.0023 | 1402.8 ± 12.0 |
+| *S4a (EMA, raw)* | *59.96 ± 1.00* | *72.15 ± 0.42* | *52.16 ± 2.24* | *46.56 ± 0.77%* | *0.0206 ± 0.0010* | *1453.2 ± 25.5* |
+| **S4 (EMA + De-bias)** | **58.61 ± 1.42** | **72.57 ± 0.54** | **50.25 ± 3.02** | **48.62 ± 0.88%** | **0.0137 ± 0.0023** | **1353.4 ± 30.2** |
+| **Paired Δ (`S4 − S0`)** | **+9.16** (`p=0.0036`, `d_z=2.74`) | **+2.24** (`p=0.0115`) | **+15.82** (`p=0.0016`, `d_z=3.42`) | **+1.45%** (`p=0.0360`) | +0.0050 (`−33.5%` vs `S4a`) | **−49.4** (`−99.8` vs `S4a`) |
+| **S4 5-Seed Ensemble (`logit avg`, `β*=0.5618`)** | **59.66** | **72.69** | **53.25** | **48.72%** | **0.0128** | **1347** |
+
+### 4. ONNX Runtime Export & Dynamic INT8 Audit (`S4` seed `42`, `max_len = 128`)
+
+Measured on the same Kaggle T4 host (4-thread `x86_64` CPU, `onnxruntime 1.32.0`) with a mandatory post-quantization release gate (`ΔMacro-F1 ≥ −1.0`):
+
+| Runtime | Size (MB) | Macro-F1 | Micro-F1 | Tail-7 F1 | CPU `b=1` Mean (p95) | `b=32` Throughput | Decision |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| PyTorch FP32 (CPU, 4t) | — | 60.98 | 73.46 | 55.47 | 144.78 ms (152.89 ms) | 8.7 tw/s | Baseline |
+| **ONNX Runtime FP32 (CPU, 4t)** | **416.4** | **60.98** | **73.46** | **55.47** | **120.96 ms (126.50 ms)** | **8.3 tw/s** | **Selected (`max \|Δlogit\| = 1.3e-5`)** |
+| ONNX INT8 — naive `QInt8` | 173.0 (−58.5%) | 37.50 | 65.68 | 26.25 | 90.05 ms (97.53 ms) | 11.4 tw/s | **Rejected (`−23.48` Ma-F1)** |
+| PyTorch FP16 AMP (Tesla T4 GPU) | — | — | — | — | — | 474.8 tw/s (`2.11 ms/tw`) | GPU Reference |
+
+A 7-variant follow-up ablation ([`results/multiseed/quantization_ablation_report.json`](./results/multiseed/quantization_ablation_report.json)) testing `QUInt8`/`QInt8`, per-channel `reduce_range`, `MatMulConstBOnly=True`, symmetric activations, excluding `ResidualHybridPooling`/head nodes, and restricting quantization strictly to FFN layers `0–10` (`int8_qint8_ffn_only`: `268.2 MB`, `test_2021` `Macro-F1 = 37.56`, `−23.42`) showed the same logit shift (`mean |Δlogit| = 0.98–1.17`), consistent with per-tensor dynamic activation quantization around fine-tuned BERT FFN outliers (Bondarenko et al., EMNLP 2021). Accordingly, the serving stack defaults strictly to **lossless `ONNX Runtime FP32`** (`1.20×` faster CPU `b=1` vs PyTorch, zero PyTorch runtime dependency), leaving **QAT / SmoothQuant** as future work for INT8.
 
 ---
 
@@ -54,20 +79,31 @@ tweet_topic_benchmark/
 │   ├── addons/                         # TweetTextCleaner, TweetTextCleanerV2, TweetErrorFixCleaner
 │   ├── models/bert/                    # Encoder, Direct [CLS], Hybrid Pooling, MSD, Soft W-BCE, Warmup EMA
 │   └── evaluation/                     # Micro/Macro/Tweet metrics, ECE calibration, thresholding, selective curves
+├── serving/                            # CPU-only FastAPI selective-prediction service (zero PyTorch at runtime)
+│   ├── app.py                          # /predict, /predict/batch, /health, /model-info, /metrics
+│   ├── predictor.py                    # ONNX Runtime wrapper, Bayes logit de-bias & margin router
+│   ├── schemas.py                      # Pydantic v2 request/response contracts
+│   └── metrics.py                      # Thread-safe Prometheus 0.0.4 text exposition
 ├── configs/                            # 5 canonical YAML configs (s0_baseline .. s4_ema_debias)
 ├── notebooks/                          # 4 Kaggle GPU notebooks (01_s1 .. 04_s4)
 ├── scripts/
 │   ├── run.py                          # Unified training & evaluation CLI (run training on Kaggle GPU)
+│   ├── kaggle_multiseed_onnx.py        # Multi-seed S0/S4 runner + ONNX FP32/INT8 exporter (Kaggle-only)
+│   ├── kaggle_quantize_ablation.py     # Post-training dynamic INT8 root-cause ablation (Kaggle CPU)
+│   ├── aggregate_multiseed.py          # Computes mean ± std, paired t-test & 5-seed logit ensemble
 │   └── run_datafirst_full_analysis.py  # Ablation, calibration & ValNLL logit de-bias report generator
 ├── eda/                                # Exploratory data analysis script, report & figures
-├── results/                            # Verified CSV/JSON metrics, per-stage runs, reports & 300-DPI figures
+├── results/                            # Verified CSV/JSON metrics, per-stage runs, multiseed/ & 300-DPI figures
 ├── tests/
-│   └── test_cleaner.py                 # Pure-CPU unit tests for TweetErrorFixCleaner & companion cleaners
+│   ├── test_cleaner.py                 # Pure-CPU unit tests for TweetErrorFixCleaner & companion cleaners
+│   └── test_serving.py                 # API, calibration-parity, routing & synthetic ONNX Runtime tests
 ├── presentation/
 │   └── BERT_Twitter_Topic_Modeling_final.pptx
 ├── docs/
 │   └── final_bai_noi_hoan_chinh.md
+├── Dockerfile                          # Lean python:3.11-slim CPU serving container (non-root, HEALTHCHECK)
 ├── requirements.txt
+├── requirements-serving.txt            # CPU-only ONNX Runtime + FastAPI dependencies (no PyTorch)
 ├── setup.py
 └── LICENSE                             # MIT License
 ```
@@ -102,6 +138,22 @@ All model training runs on **Kaggle GPU (Tesla T4 / P100)** via `notebooks/` or:
 ```bash
 python scripts/run.py --config configs/s4_ema_debias.yaml
 ```
+
+### Selective-Prediction Serving API (FastAPI + ONNX Runtime + Docker)
+
+Mount an exported `s4_seed42` artifact (`model_fp32.onnx`, `metadata.json`, `tokenizer/`) under `artifacts/s4_seed42/`:
+
+```bash
+# Local CPU (no PyTorch required)
+pip install -r requirements-serving.txt
+ARTIFACT_DIR=artifacts/s4_seed42 MODEL_PRECISION=fp32 uvicorn serving.app:app --host 0.0.0.0 --port 8000
+
+# Docker
+docker build -t tweet-topic-serving:latest .
+docker run --rm -p 8000:8000 -v "$(pwd)/artifacts/s4_seed42:/app/artifacts/s4_seed42:ro" tweet-topic-serving:latest
+```
+
+Endpoints: `POST /predict`, `POST /predict/batch` (1–64 tweets), `GET /health`, `GET /model-info`, and `GET /metrics` (Prometheus `0.0.4` request, routing `auto` vs `defer_to_llm`, label, margin, and latency histograms). Default `MODEL_PRECISION=fp32` enforces the post-quantization quality gate (`defer_uncertainty_threshold_fp32 = 0.830232`, calibrated on `validation_2020` for 80% target coverage).
 
 ## License
 

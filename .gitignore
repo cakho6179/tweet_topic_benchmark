@@ -49,8 +49,12 @@ desktop.ini
 
 # Local-only runtime & archive folders (redundant experiments archived in temp/)
 AGENTS.md
+/artifacts/
 /data/
+/kaggle/
+kaggle_jobs.json
 /outputs/
+/results/multiseed/raw/
 /temp/
 /tmp/
 /scratch/

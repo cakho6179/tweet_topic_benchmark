@@ -55,7 +55,7 @@ logger = logging.getLogger("tweet_topic_runner")
 
 def _enforce_kaggle_only_training() -> None:
     """Aborts immediately if scripts/run.py is invoked outside a Kaggle runtime."""
-    in_kaggle = bool(
+    in_kaggle = os.name == "posix" and bool(
         os.environ.get("KAGGLE_KERNEL_RUN_TYPE")
         or os.environ.get("KAGGLE_URL_BASE")
         or Path("/kaggle/working").exists()
