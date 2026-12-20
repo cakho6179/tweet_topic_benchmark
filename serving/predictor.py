@@ -1,4 +1,4 @@
-"""ONNX Runtime backend and calibrated selective-prediction router (zero PyTorch at runtime)."""
+"""ONNX Runtime backend and calibrated margin-deferral predictor (no PyTorch runtime dependency)."""
 
 from __future__ import annotations
 

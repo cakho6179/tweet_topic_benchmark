@@ -1,6 +1,6 @@
 # Multi-Label Topic Classification on Twitter with BERT (`S0 → S4`)
 
-A systematic, data-first deep learning study on **CardiffNLP `tweet_topic_multi`** (19 topics, 7,410 English tweets, temporal split `2019–2020 → 2020–2021`). Keeping a compact **`bert-base-uncased` (109.7M parameters, 0 tweets pre-trained)** backbone fixed, we diagnose **4 data-driven gaps (`G1–G4`)** and address each in a controlled four-step progression (**`S1 → S2 → S3 → S4`**):
+A systematic, data-first deep learning study on **CardiffNLP `tweet_topic_multi`** (19 topics, 7,410 English tweets, temporal split `2019–2020 → 2020–2021`). Keeping a compact **`bert-base-uncased` (109.7M parameters, without additional tweet-domain pretraining)** backbone fixed, we diagnose **4 data-driven gaps (`G1–G4`)** and address each in a controlled four-step progression (**`S1 → S2 → S3 → S4`**):
 
 - **`G1` (Surface & Tokenization Noise):** `{@Entity@}` wrappers, broken contractions (`don t`), glued/compound hashtags, and emojis collapsing to WordPiece `[UNK]`.
 - **`G2` (Head & Optimization Bottleneck):** Stock `BertPooler (tanh)` saturation + uniform learning rate under-training the random classification head.
@@ -31,14 +31,14 @@ All values below are verified directly against [`results/datafirst_full_report_d
 
 | Model | Source | Params · Pre-train | Micro-F1 | Macro-F1 | Exact Match |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| **S4 BERT-base (Proposed, seed 42)** | This repo | **110M · 0 tweets** | 73.46 | **60.98** | 50.09% |
+| **S4 BERT-base (Proposed, seed 42)** | This repo | **110M · no tweet pre-train** | 73.46 | **60.98** | 50.09% |
 | TimeLM-large (2022) | SuperTweetEval (EMNLP 2023) | 354M · tweets up to 2022 | — | 58.84 | — |
 | TimeLM-21 | Antypas et al. (COLING 2022) | 125M · 124M tweets | — | 58.80 | 47.10% |
 | OPT-350M | SuperTweetEval (EMNLP 2023) | 350M · general | — | 58.78 | — |
-| RoBERTa-large | SuperTweetEval (EMNLP 2023) | 354M · 0 tweets | — | 58.71 | — |
-| RoBERTa-large (2020) | CardiffNLP HF | 354M · 0 tweets | 73.24 | 57.95 | 49.37% |
+| RoBERTa-large | SuperTweetEval (EMNLP 2023) | 354M · no tweet pre-train | — | 58.71 | — |
+| RoBERTa-large (2020) | CardiffNLP HF | 354M · no tweet pre-train | 73.24 | 57.95 | 49.37% |
 | Twitter-RoBERTa-19-90M | CardiffNLP HF | 125M · 90M tweets | **73.67** | 56.56 | **51.34%** |
-| S0 BERT-base (Baseline, seed 42) | This repo | 110M · 0 tweets | 69.50 | 46.72 | 47.59% |
+| S0 BERT-base (Baseline, seed 42) | This repo | 110M · no tweet pre-train | 69.50 | 46.72 | 47.59% |
 
 > **Honest Limitations:** Intermediate stages `S1–S3` remain single-seed (`42`), while the baseline (`S0`) and final model (`S4`) are verified across **5 matched seeds (`[42, 101, 202, 303, 404]`)** below. Because iterative design decisions referenced `test_2021`, we **do not claim state-of-the-art**. `Twitter-RoBERTa-19-90M` remains slightly higher on Micro-F1 (`+0.21` vs seed 42) and Exact Match (`+1.25%`), and multi-label tweets (`≥ 2` labels) remain challenging. A 6-model consensus audit on `validation_2020` also estimates `44.1%` (`210/476`) of residual errors reflect extreme `6/6` consensus against noisy/incomplete crowdsourced labels.
 
@@ -65,7 +65,7 @@ Measured on the same Kaggle T4 host (4-thread `x86_64` CPU, `onnxruntime 1.32.0`
 | ONNX INT8 — naive `QInt8` | 173.0 (−58.5%) | 37.50 | 65.68 | 26.25 | 90.05 ms (97.53 ms) | 11.4 tw/s | **Rejected (`−23.48` Ma-F1)** |
 | PyTorch FP16 AMP (Tesla T4 GPU) | — | — | — | — | — | 474.8 tw/s (`2.11 ms/tw`) | GPU Reference |
 
-A 7-variant follow-up ablation ([`results/multiseed/quantization_ablation_report.json`](./results/multiseed/quantization_ablation_report.json)) testing `QUInt8`/`QInt8`, per-channel `reduce_range`, `MatMulConstBOnly=True`, symmetric activations, excluding `ResidualHybridPooling`/head nodes, and restricting quantization strictly to FFN layers `0–10` (`int8_qint8_ffn_only`: `268.2 MB`, `test_2021` `Macro-F1 = 37.56`, `−23.42`) showed the same logit shift (`mean |Δlogit| = 0.98–1.17`), consistent with per-tensor dynamic activation quantization around fine-tuned BERT FFN outliers (Bondarenko et al., EMNLP 2021). Accordingly, the serving stack defaults strictly to **lossless `ONNX Runtime FP32`** (`1.20×` faster CPU `b=1` vs PyTorch, zero PyTorch runtime dependency), leaving **QAT / SmoothQuant** as future work for INT8.
+A 7-variant follow-up ablation ([`results/multiseed/quantization_ablation_report.json`](./results/multiseed/quantization_ablation_report.json)) testing `QUInt8`/`QInt8`, per-channel `reduce_range`, `MatMulConstBOnly=True`, symmetric activations, excluding `ResidualHybridPooling`/head nodes, and restricting quantization strictly to FFN layers `0–10` (`int8_qint8_ffn_only`: `268.2 MB`, `test_2021` `Macro-F1 = 37.56`, `−23.42`) showed the same logit shift (`mean |Δlogit| = 0.98–1.17`), consistent with per-tensor dynamic activation quantization around fine-tuned BERT FFN outliers (Bondarenko et al., EMNLP 2021). Accordingly, the local serving API defaults strictly to **numerically faithful `ONNX Runtime FP32`** (`max |Δlogit| = 1.3e-5`, `1.20×` faster CPU `b=1` vs PyTorch on 4 threads, no PyTorch runtime dependency), leaving **QAT / SmoothQuant** as future work for INT8.
 
 ---
 
@@ -79,11 +79,11 @@ tweet_topic_benchmark/
 │   ├── addons/                         # TweetTextCleaner, TweetTextCleanerV2, TweetErrorFixCleaner
 │   ├── models/bert/                    # Encoder, Direct [CLS], Hybrid Pooling, MSD, Soft W-BCE, Warmup EMA
 │   └── evaluation/                     # Micro/Macro/Tweet metrics, ECE calibration, thresholding, selective curves
-├── serving/                            # CPU-only FastAPI selective-prediction service (zero PyTorch at runtime)
+├── serving/                            # Local CPU FastAPI inference API (ONNX Runtime, no PyTorch runtime dep.)
 │   ├── app.py                          # /predict, /predict/batch, /health, /model-info, /metrics
-│   ├── predictor.py                    # ONNX Runtime wrapper, Bayes logit de-bias & margin router
+│   ├── predictor.py                    # ONNX Runtime wrapper, validation-NLL prior calibration & margin deferral flag
 │   ├── schemas.py                      # Pydantic v2 request/response contracts
-│   └── metrics.py                      # Thread-safe Prometheus 0.0.4 text exposition
+│   └── metrics.py                      # In-process thread-safe Prometheus 0.0.4 text exposition
 ├── configs/                            # 5 canonical YAML configs (s0_baseline .. s4_ema_debias)
 ├── notebooks/                          # 4 Kaggle GPU notebooks (01_s1 .. 04_s4)
 ├── scripts/
@@ -95,8 +95,8 @@ tweet_topic_benchmark/
 ├── eda/                                # Exploratory data analysis script, report & figures
 ├── results/                            # Verified CSV/JSON metrics, per-stage runs, multiseed/ & 300-DPI figures
 ├── tests/
-│   ├── test_cleaner.py                 # Pure-CPU unit tests for TweetErrorFixCleaner & companion cleaners
-│   └── test_serving.py                 # API, calibration-parity, routing & synthetic ONNX Runtime tests
+│   ├── test_cleaner.py                 # 12 pure-CPU unit tests for TweetErrorFixCleaner & companion cleaners
+│   └── test_serving.py                 # 4 API/contract, calibration-parity & synthetic ONNX Runtime tests
 ├── presentation/
 │   └── BERT_Twitter_Topic_Modeling_final.pptx
 ├── docs/
@@ -139,21 +139,21 @@ All model training runs on **Kaggle GPU (Tesla T4 / P100)** via `notebooks/` or:
 python scripts/run.py --config configs/s4_ema_debias.yaml
 ```
 
-### Selective-Prediction Serving API (FastAPI + ONNX Runtime + Docker)
+### Local Inference API (FastAPI + ONNX Runtime + Dockerfile)
 
-Mount an exported `s4_seed42` artifact (`model_fp32.onnx`, `metadata.json`, `tokenizer/`) under `artifacts/s4_seed42/`:
+> **Scope note:** This is a local / self-hosted CPU inference API (not cloud-deployed). Exported ONNX model artifacts are not committed to Git and must be mounted under `artifacts/s4_seed42/` (`model_fp32.onnx`, `metadata.json`, `tokenizer/`). The `"route"` field emits a margin-based JSON deferral flag (`"auto"` vs `"defer_to_llm"`) for downstream callers; no external LLM call is executed inside this service.
 
 ```bash
-# Local CPU (no PyTorch required)
+# Local CPU (no PyTorch runtime dependency)
 pip install -r requirements-serving.txt
 ARTIFACT_DIR=artifacts/s4_seed42 MODEL_PRECISION=fp32 uvicorn serving.app:app --host 0.0.0.0 --port 8000
 
-# Docker
+# Docker (build locally when Docker daemon is running)
 docker build -t tweet-topic-serving:latest .
 docker run --rm -p 8000:8000 -v "$(pwd)/artifacts/s4_seed42:/app/artifacts/s4_seed42:ro" tweet-topic-serving:latest
 ```
 
-Endpoints: `POST /predict`, `POST /predict/batch` (1–64 tweets), `GET /health`, `GET /model-info`, and `GET /metrics` (Prometheus `0.0.4` request, routing `auto` vs `defer_to_llm`, label, margin, and latency histograms). Default `MODEL_PRECISION=fp32` enforces the post-quantization quality gate (`defer_uncertainty_threshold_fp32 = 0.830232`, calibrated on `validation_2020` for 80% target coverage).
+Endpoints: `POST /predict`, `POST /predict/batch` (1–64 tweets), `GET /health`, `GET /model-info`, and `GET /metrics` (in-process Prometheus `0.0.4` text format tracking request counts, `auto`/`defer_to_llm` flags, label counts, margin sums, and latency histograms). Default `MODEL_PRECISION=fp32` enforces the post-quantization quality gate (`defer_uncertainty_threshold_fp32 = 0.830232`, calibrated on `validation_2020` for 80% target coverage). Automated verification covers 16 `pytest` unit tests (`12` text-preprocessing tests in `tests/test_cleaner.py` and `4` API/contract tests using stub/synthetic ONNX backends in `tests/test_serving.py`).
 
 ## License
 

@@ -60,7 +60,7 @@ Source: [`onnx_benchmark_report.json`](./onnx_benchmark_report.json)
 | PyTorch FP32 (Tesla T4 GPU) | — | 60.98 | 73.46 | 55.47 | 50.09% | 0.0116 | — | 116.9 (`8.55 ms/tw`) | Reference |
 | PyTorch FP16 AMP (Tesla T4 GPU) | — | — | — | — | — | — | — | 474.8 (`2.11 ms/tw`) | Reference |
 
-- **`ONNX FP32` numerical parity:** `max |Δlogit| = 1.3e-05` (`mean = 1.0e-06`) vs PyTorch FP32; **`1.20×` faster CPU `b=1`** (`144.78 → 120.96 ms`) with zero PyTorch dependency at serving time.
+- **`ONNX FP32` numerical parity:** `max |Δlogit| = 1.3e-05` (`mean = 1.0e-06`) vs PyTorch FP32; **`1.20×` faster CPU `b=1`** (`144.78 → 120.96 ms`) with no PyTorch runtime dependency.
 - **Naive `QInt8` failure:** `mean |Δlogit| = 1.1847` (`max = 5.5255`), `label_flip_rate = 2.70%`, Macro-Recall collapsed `55.49% → 28.65%`, and empty predictions surged `47 → 335`.
 
 ### B. Root-Cause Dynamic INT8 Follow-Up Ablation (`onnxruntime 1.32.0`, 64-Tweet Probe + Full Eval)
@@ -80,4 +80,4 @@ Source: [`quantization_ablation_report.json`](./quantization_ablation_report.jso
 
 *(On this CPU-only VM, `int8_qint8_ffn_only` ran `179.92 ms` vs `ONNX FP32` `223.37 ms` at `b=1`, `1.24×` speedup.)*
 
-**Engineering decision:** Even isolating quantization strictly to encoder FFN weights (`layers 0–10`) yields an almost identical `+0.47` signed shift / `0.98` mean `|Δlogit|` drop — consistent with per-tensor dynamic activation quantization collapsing around high-magnitude BERT FFN activation outliers (Bondarenko et al., EMNLP 2021). Refitting `β*` on `validation_2020` recovers less than half the loss (`35.93 → 45.63`). Rather than ship a silently degraded INT8 checkpoint, the FastAPI service and `Dockerfile` default strictly to lossless **`MODEL_PRECISION=fp32`** (`defer_uncertainty_threshold_fp32 = 0.830232` fit on `validation_2020` for 80% target coverage); `int8` remains an explicit opt-in pending **Quantization-Aware Training (QAT)** or **SmoothQuant / percentile-clipped static PTQ**.
+**Engineering decision:** Even isolating quantization strictly to encoder FFN weights (`layers 0–10`) yields an almost identical `+0.47` signed shift / `0.98` mean `|Δlogit|` drop — consistent with per-tensor dynamic activation quantization collapsing around high-magnitude BERT FFN activation outliers (Bondarenko et al., EMNLP 2021). Refitting `β*` on `validation_2020` recovers less than half the loss (`35.93 → 45.63`). Rather than ship a silently degraded INT8 checkpoint, the local FastAPI API and `Dockerfile` default strictly to numerically faithful **`MODEL_PRECISION=fp32`** (`max |Δlogit| = 1.3e-5`, `defer_uncertainty_threshold_fp32 = 0.830232` fit on `validation_2020` for 80% target coverage); `int8` remains an explicit opt-in pending **Quantization-Aware Training (QAT)** or **SmoothQuant / percentile-clipped static PTQ**.
